@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Smart Helmet Simulation (BLE)</title>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      background: #111;
+      color: #eee;
+      text-align: center;
+    }
+    .zones {
+      display: flex;
+      justify-content: center;
+      gap: 20px;
+      margin-top: 30px;
+    }
+    .zone {
+      width: 120px;
+      height: 120px;
+      border-radius: 10px;
+      background: #333;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 24px;
+      font-weight: bold;
+      border: 2px solid #777;
+      transition: background 0.2s, border-color 0.2s;
+    }
+    .zone.active-safe {
+      background: #1b5e20;
+      border-color: #66bb6a;
+    }
+    .zone.active-alert {
+      background: #b71c1c;
+      border-color: #ef5350;
+    }
+    .data {
+      margin-top: 30px;
+      font-size: 18px;
+    }
+    .data span {
+      display: inline-block;
+      min-width: 120px;
+    }
+    #status {
+      margin-top: 20px;
+      font-size: 16px;
+      color: #ffeb3b;
+      max-width: 80%;
+      margin-left: auto;
+      margin-right: auto;
+      white-space: pre-wrap;
+    }
+    button {
+      margin-top: 20px;
+      padding: 10px 20px;
+      font-size: 16px;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+
+  <h1>Smart Safety Helmet – BLE Simulation</h1>
+  <button id="connectBtn">Connect to Helmet (BLE)</button>
+  <div id="status">Not connected</div>
+
+  <div class="zones">
+    <div id="zoneA" class="zone">A</div>
+    <div id="zoneB" class="zone">B</div>
+    <div id="zoneC" class="zone">C</div>
+  </div>
+
+  <div class="data">
+    <p>
+      <span>Temp: <span id="temp_val">--</span> °C</span>
+      <span>Hum: <span id="hum_val">--</span> %</span>
+    </p>
+    <p>
+      <span>Gas: <span id="gas_val">--</span></span>
+      <span>Alert: <span id="alert_val">--</span></span>
+    </p>
+    <p>
+      <span>BLE RSSI: <span id="rssi_val">--</span> dBm</span>
+      <span>Zone: <span id="zone_val">--</span></span>
+    </p>
+  </div>
+
+  <script>
+    // نفس UUIDs حقت البورد لكن بحروف صغيرة عشان Web Bluetooth
+    const UART_SERVICE_UUID = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
+    const UART_CHAR_UUID    = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';
+
+    let device = null;
+    let characteristic = null;
+    let lastZone = "B";   // بداية على B
+    let lastAlert = 0;
+    let lastRssi = null;
+
+    // عناصر الزونات
+    const zoneElems = {
+      A: document.getElementById('zoneA'),
+      B: document.getElementById('zoneB'),
+      C: document.getElementById('zoneC')
+    };
+
+    function highlightZones(zone, alert){
+      // مسح الألوان القديمة
+      for(const key of ['A','B','C']){
+        zoneElems[key].className = 'zone';
+      }
+      if(!zoneElems[zone]) return;
+
+      if(alert === 1){
+        zoneElems[zone].classList.add('active-alert');
+      }else{
+        zoneElems[zone].classList.add('active-safe');
+      }
+    }
+
+    // تحويل RSSI إلى Zone حسب الرينجات اللي اتفقنا عليها
+    // نستخدم القيمة بالمطلق لأن الإشارة بالسالب
+    // A: |RSSI| من 53 إلى 58 (أقرب)
+    // B: |RSSI| من 60 إلى 69 (متوسط)
+    // C: |RSSI| من 70 إلى 80 (أبعد)
+    function zoneFromRssi(rssi){
+      if(rssi == null) return lastZone;
+      const r = Math.abs(rssi);
+
+      if(r >= 53 && r <= 58) lastZone = 'A';
+      else if(r >= 60 && r <= 69) lastZone = 'B';
+      else if(r >= 70 && r <= 80) lastZone = 'C';
+      // *** تم ترك السطر الذي يحافظ على آخر قيمة إذا كانت خارج النطاق،
+      // لكي يتم تحديث المنطقة فقط عند وجود إشارة داخل نطاق محدد.
+      // إذا كنت تريد تحديد منطقة لكل إشارة:
+      // else if(r < 53) lastZone = 'A'; // قريبة جدا
+      // else if(r > 80) lastZone = 'C'; // بعيدة جدا (أضعف من C)
+
+      return lastZone;
+    }
+
+    async function connectBLE(){
+      try{
+        document.getElementById('status').textContent = "Requesting device...";
+
+        // نخلي المتصفح يقبل كل الأجهزة عشان أكيد يظهر الـ ESP32
+        device = await navigator.bluetooth.requestDevice({
+          acceptAllDevices: true,
+          optionalServices: [UART_SERVICE_UUID]
+          // لو حبيتي بعدين فلتر باسم البورد:
+          // filters: [{ namePrefix: 'SmartHelmet' }],
+        });
+
+        // =========================================================
+        // إضافة هذا الكود لضمان عرض آخر RSSI معروف عند الاتصال مباشرة
+        // =========================================================
+        const rssi = device.rssi;
+        if(rssi !== undefined && rssi !== null) {
+            lastRssi = rssi;
+            document.getElementById('rssi_val').textContent = rssi;
+        }
+
+        document.getElementById('status').textContent = "Connecting...";
+        const server = await device.gatt.connect();
+        const service = await server.getPrimaryService(UART_SERVICE_UUID);
+        characteristic = await service.getCharacteristic(UART_CHAR_UUID);
+
+        await characteristic.startNotifications();
+        characteristic.addEventListener('characteristicvaluechanged', onValueChanged);
+
+        document.getElementById('status').textContent = "Connected via BLE";
+        
+        // محاولة قراءة RSSI من الإعلانات (للتحديث المستمر للمسافة/الزون)
+        try{
+          await device.watchAdvertisements();
+          device.addEventListener('advertisementreceived', event => {
+            const rssi = event.rssi;
+            lastRssi = rssi;
+
+            document.getElementById('rssi_val').textContent = rssi;
+
+            const z = zoneFromRssi(rssi);
+            document.getElementById('zone_val').textContent = z;
+            highlightZones(z, lastAlert);
+          });
+        }catch(e){
+          // هذا الجزء قد لا يعمل على كل المتصفحات أو الأنظمة (مثل iOS)
+          console.log('watchAdvertisements not supported or blocked:', e);
+          document.getElementById('status').textContent += "\n(RSSI updates may be limited)";
+        }
+
+      }catch(err){
+        console.error(err);
+        document.getElementById('status').textContent =
+          "Connection failed: " + err;
+      }
+    }
+
+    function onValueChanged(event){
+      const value = new TextDecoder().decode(event.target.value);
+      const line = value.trim();
+      console.log('BLE:', line);
+
+      // نتوقع فورمات مثل:
+      // TEMP:30.2,HUM:40.1,GAS:512,ALERT:1
+      const tempMatch  = line.match(/TEMP:([\d\.\-]+)/);
+      const humMatch   = line.match(/HUM:([\d\.\-]+)/);
+      const gasMatch   = line.match(/GAS:(\d+)/);
+      const alertMatch = line.match(/ALERT:(\d+)/);
+
+      const temp  = tempMatch  ? parseFloat(tempMatch[1]) : null;
+      const hum   = humMatch   ? parseFloat(humMatch[1])  : null;
+      const gas   = gasMatch   ? parseInt(gasMatch[1])    : null;
+      const alert = alertMatch ? parseInt(alertMatch[1])  : 0;
+
+      lastAlert = alert;
+
+      // تحديث قيم الحرارة والرطوبة والغاز وتنبيه (تصحيح الأرقام العشرية)
+      if(temp !== null) document.getElementById('temp_val').textContent = temp.toFixed(1);
+      if(hum  !== null) document.getElementById('hum_val').textContent  = hum.toFixed(1);
+      if(gas  !== null) document.getElementById('gas_val').textContent  = gas;
+      document.getElementById('alert_val').textContent = alert ? "ON" : "OFF";
+
+      // حدّث الزون بناءً على آخر RSSI معروف
+      const z = zoneFromRssi(lastRssi);
+      // ثبّتي الزون بناءً على آخر RSSI مستلم
+const currentZone = lastZone;
+
+// عرض الزون في المحاكاة
+document.getElementById('zone_val').textContent = currentZone;
+
+// تلوين الزون حسب حالة الإنذار
+highlightZones(currentZone, alert);
+
+    }
+
+    document.getElementById('connectBtn').addEventListener('click', connectBLE);
+  </script>
+
+</body>
+</html>
